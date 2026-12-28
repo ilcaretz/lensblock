@@ -61,7 +61,10 @@ exactly as it does from this Space.
 - **Animation** — keyframes on every channel including the full pose (a keyed
   figure carries ~86 curves), six interpolation modes, editable tangents, and a
   graph editor that docks under the shot or takes over the viewport.
-- **Export** — render to video via WebCodecs / MediaRecorder.
+- **Export** — render to video via WebCodecs / MediaRecorder, to a PNG sequence,
+  or to a single PNG of the current frame. Each of them can be the shaded image
+  or a **depth pass** (near is white, empty space is black), to guide image and
+  video models such as a depth ControlNet.
 - **Scenes** — save and load `.json`. Older files (v1–v3) migrate on load; an
   object of a kind the build does not know survives the round trip as a
   labelled box rather than being dropped.
