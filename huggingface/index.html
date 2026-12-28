@@ -8931,12 +8931,12 @@ const CAP = {
   recWebm: typeof MediaRecorder !== 'undefined' && (MediaRecorder.isTypeSupported?.('video/webm;codecs=vp9') || MediaRecorder.isTypeSupported?.('video/webm;codecs=vp8')),
 };
 const EX = {
-  camId: null, format: 'auto', fps: null, f0: null, f1: null, quality: 'high', burnIn: true,
+  camId: null, pass: 'image', format: 'auto', fps: null, f0: null, f1: null, quality: 'high', burnIn: true,
   width: 1920, height: null,
   // 'shot' = follow the gate you blocked with · '<index>' = a preset ratio · 'custom' = free W×H
   aspectMode: 'shot',
 };
-let refreshResFields = () => { };
+let refreshResFields = () => { }, refreshExportRows = () => { };
 let exporting = false, exportCancel = false;
 
 const expCanvas = document.createElement('canvas');
@@ -9001,11 +9001,18 @@ function buildExportUI() {
     String(EX.camId), v => { EX.camId = +v; refreshExportInfo(); }));
   b.appendChild(r0);
 
+  const rPass = mrow('Render');
+  rPass.appendChild(selectField(
+    [{ n: 'Image', v: 'image' }, { n: 'Depth — near is white', v: 'depth' }],
+    EX.pass, v => { EX.pass = v; refreshExportInfo(); }));
+  b.appendChild(rPass);
+
   const r1 = mrow('Format');
   const opts = [{ n: 'Auto — best available', v: 'auto' }];
   if (CAP.webcodecs) opts.push({ n: 'MP4 / H.264 — frame-exact', v: 'mp4' });
   if (CAP.recorder) opts.push({ n: (CAP.recMp4 ? 'MP4' : 'WebM') + ' — MediaRecorder (realtime)', v: 'rec' });
   opts.push({ n: 'PNG sequence (.zip)', v: 'png' });
+  opts.push({ n: 'PNG — current frame only', v: 'still' });
   r1.appendChild(selectField(opts, EX.format, v => { EX.format = v; refreshExportInfo(); }));
   b.appendChild(r1);
 
@@ -9111,6 +9118,11 @@ function buildExportUI() {
   r6.append(cb, cl);
   b.appendChild(r6);
 
+  refreshExportRows = () => {
+    for (const r of [r3, r4, r5]) r.style.display = EX.format === 'still' ? 'none' : '';
+    r6.style.display = EX.pass === 'depth' ? 'none' : '';
+  };
+
   const info = el('div', 'plog'); info.id = 'expInfo'; info.style.marginTop = '10px';
   b.appendChild(info);
   const prog = el('div', 'prog'); prog.id = 'expProg'; prog.hidden = true; prog.appendChild(el('i'));
@@ -9120,20 +9132,25 @@ function buildExportUI() {
   refreshExportInfo();
 }
 
+function exportRange() {
+  if (chooseFormat() === 'still') return { f0: S.cur, f1: S.cur };
+  return { f0: Math.min(EX.f0, EX.f1), f1: Math.max(EX.f0, EX.f1) };
+}
 function refreshExportInfo() {
+  refreshExportRows();
   const { w, h, aspect } = exportDims();
   const fps = EX.fps ?? S.fps;
-  const f0 = Math.min(EX.f0, EX.f1), f1 = Math.max(EX.f0, EX.f1);
+  const { f0, f1 } = exportRange();
   const n = f1 - f0 + 1;
   const secs = n / fps;
   const fmt = chooseFormat();
-  const names = { mp4: 'MP4 / H.264 via WebCodecs — frame-exact CFR', rec: (CAP.recMp4 ? 'MP4' : 'WebM') + ' via MediaRecorder — realtime paced', png: 'PNG sequence in a .zip — frame-exact stills' };
-  const est = fmt === 'png'
+  const names = { mp4: 'MP4 / H.264 via WebCodecs — frame-exact CFR', rec: (CAP.recMp4 ? 'MP4' : 'WebM') + ' via MediaRecorder — realtime paced', png: 'PNG sequence in a .zip — frame-exact stills', still: 'PNG still' };
+  const est = fmt === 'png' || fmt === 'still'
     ? '~' + (w * h * 1.6 * n / 1e6).toFixed(0) + ' MB (rough)'
     : '~' + (bitrateFor(w, h, fps, EX.quality) * secs / 8e6).toFixed(1) + ' MB';
   const lines = [
     w + ' × ' + h + '   ' + fmtAspect(aspect) + (EX.aspectMode === 'shot' ? '   (shot gate)' : ''),
-    n + ' frames @ ' + fmtFps(fps) + ' = ' + secs.toFixed(2) + ' s',
+    fmt === 'still' ? 'frame ' + f0 : n + ' frames @ ' + fmtFps(fps) + ' = ' + secs.toFixed(2) + ' s',
     names[fmt] || fmt,
     'estimated size ' + est,
   ];
@@ -9185,15 +9202,92 @@ function drawBurnIn(cfg, f) {
   g.shadowBlur = 0;
 }
 
-function renderExportFrame(cfg, f) {
+const depthMat = new THREE.ShaderMaterial({
+  side: THREE.DoubleSide,
+  uniforms: { range: { value: new THREE.Vector2(1, 10) }, metres: { value: false } },
+  vertexShader: `varying float vDist;
+    void main() {
+      vec4 p = modelViewMatrix * vec4(position, 1.0);
+      vDist = -p.z;
+      gl_Position = projectionMatrix * p;
+    }`,
+  fragmentShader: `uniform vec2 range; uniform bool metres; varying float vDist;
+    void main() {
+      float grey = clamp(log(range.y / vDist) / log(range.y / range.x), 0.0, 1.0);
+      gl_FragColor = vec4(vec3(metres ? vDist : grey), 1.0);
+    }`,
+});
+function renderDepth(cam) {
+  // the material is double-sided: seen from below, the ground would hide the whole scene
+  const groundVisible = ground.visible;
+  ground.visible = cam.getWorldPosition(new THREE.Vector3()).y > ground.position.y;
+  scene.overrideMaterial = depthMat;
+  renderer.setClearColor(0x000000, 1);
+  renderer.render(scene, cam);
+  scene.overrideMaterial = null;
+  ground.visible = groundVisible;
+}
+
+/* One range for the whole export, otherwise the greys would flicker from frame to frame.
+   The far end leaves the floors out: they run to the horizon and would take most of the greys. */
+async function measureDepthRange(cfg) {
+  const w = 240, h = Math.max(1, Math.round(w * cfg.h / cfg.w));
+  const target = new THREE.WebGLRenderTarget(w, h, { type: THREE.FloatType });
+  const px = new Float32Array(w * h * 4);
+  const isFloor = o => o.userData.kind === 'plane' && Math.abs(new THREE.Vector3(0, 0, 1).applyQuaternion(o.getWorldQuaternion(new THREE.Quaternion())).y) > 0.99;
+  let near = Infinity, far = 0, floorFar = 0;
+  depthMat.uniforms.metres.value = true;
+  renderer.setRenderTarget(target);
+  try {
+    for (let f = cfg.f0; f <= cfg.f1 && !exportCancel; f++) {
+      evaluateFrame(f);
+      setExportProjection(cfg);
+      const floors = [ground, ...S.objects.filter(isFloor)];
+      for (const withFloors of [true, false]) {
+        // layers rather than visible, which would also hide the objects parented to a floor
+        if (!withFloors) for (const o of floors) o.layers.disable(0);
+        renderDepth(cfg.cam);
+        for (const o of floors) o.layers.enable(0);
+        renderer.readRenderTargetPixels(target, 0, 0, w, h, px);
+        for (let i = 0; i < px.length; i += 4) {
+          const d = px[i];
+          if (!d) continue;   // sky
+          near = Math.min(near, d);
+          if (withFloors) floorFar = Math.max(floorFar, d); else far = Math.max(far, d);
+        }
+      }
+      expProgress(0, 'depth ' + (f - cfg.f0 + 1) + ' / ' + cfg.total);
+      await yieldUI();
+    }
+  } finally {
+    renderer.setRenderTarget(null);
+    target.dispose();
+    depthMat.uniforms.metres.value = false;
+  }
+  if (!far) far = Math.min(floorFar, 40);
+  if (!far) return { near: 1, far: 10 };
+  // the margin keeps the farthest object off pure black, which stands for the sky
+  return { near, far: Math.max(far, near * 1.1) * 1.3 };
+}
+
+function setExportProjection(cfg) {
   const cam = cfg.cam;
   cam.aspect = cfg.w / cfg.h;
   if (cam.userData.focal) cam.fov = fovFromFocal(cam.userData.focal, cam.aspect);
   cam.updateProjectionMatrix();
+}
+
+function renderExportFrame(cfg, f) {
+  const cam = cfg.cam;
+  setExportProjection(cfg);
   renderer.setScissorTest(false);
   renderer.setViewport(0, 0, cfg.w, cfg.h);
-  renderer.setClearColor(BG, 1);
-  renderer.render(scene, cam);
+  if (cfg.depth) {
+    renderDepth(cam);
+  } else {
+    renderer.setClearColor(BG, 1);
+    renderer.render(scene, cam);
+  }
   // must copy in the same task as the draw — no await between render and here
   expCtx.drawImage(canvas, 0, 0, cfg.w, cfg.h);
   if (cfg.burnIn) drawBurnIn(cfg, f);
@@ -9204,13 +9298,13 @@ async function runExport() {
   const cams = S.objects.filter(isCam);
   const cam = EX.camId === -1 ? persp : (byId(EX.camId) || cams[0] || persp);
   const fps = EX.fps ?? S.fps;
-  const f0 = Math.min(EX.f0, EX.f1), f1 = Math.max(EX.f0, EX.f1);
+  const { f0, f1 } = exportRange();
   const { w, h } = exportDims();
   const fmt = chooseFormat();
   const cfg = {
     cam, camName: cam === persp ? 'persp' : cam.userData.pname,
     lens: cam.userData.focal ? Math.round(cam.userData.focal) + 'mm  ' + F().w.toFixed(2) + 'mm gate' : 'viewport',
-    w, h, fps, f0, f1, total: f1 - f0 + 1, burnIn: EX.burnIn,
+    w, h, fps, f0, f1, total: f1 - f0 + 1, depth: EX.pass === 'depth', burnIn: EX.burnIn && EX.pass !== 'depth',
     bitrate: bitrateFor(w, h, fps, EX.quality),
     aspectName: fmtAspect(w / h),
   };
@@ -9238,8 +9332,15 @@ async function runExport() {
   let out = null, err = null;
   const t0 = performance.now();
   try {
-    if (fmt === 'mp4') out = await exportWebCodecs(cfg);
+    if (cfg.depth) {
+      const { near, far } = await measureDepthRange(cfg);
+      depthMat.uniforms.range.value.set(near, far);
+      expLog('depth ' + near.toFixed(2) + ' m (white) to ' + far.toFixed(2) + ' m (black)');
+    }
+    if (exportCancel) out = null;
+    else if (fmt === 'mp4') out = await exportWebCodecs(cfg);
     else if (fmt === 'rec') out = await exportRecorder(cfg);
+    else if (fmt === 'still') out = await exportStill(cfg);
     else out = await exportPngZip(cfg);
   } catch (e) {
     err = e;
@@ -9259,7 +9360,8 @@ async function runExport() {
   if (err) { expLog('✕ ' + (err.message || err)); toast('Render failed — ' + (err.message || err), true); return; }
   if (!out) { expLog('■ stopped'); toast('Render stopped'); return; }
   const secs = ((performance.now() - t0) / 1000).toFixed(1);
-  const name = 'lensblock_' + cfg.camName.replace(/[^\w-]+/g, '') + '_' + w + 'x' + h + '_' + fmtFps(fps).replace('.', '') + 'fps_f' + f0 + '-' + f1 + '.' + out.ext;
+  const name = 'lensblock_' + cfg.camName.replace(/[^\w-]+/g, '') + (cfg.depth ? '_depth' : '') + '_' + w + 'x' + h
+    + (fmt === 'still' ? '_f' + f0 : '_' + fmtFps(fps).replace('.', '') + 'fps_f' + f0 + '-' + f1) + '.' + out.ext;
   download(out.blob, name);
   expLog('✓ ' + name + '  ·  ' + (out.blob.size / 1e6).toFixed(1) + ' MB  ·  ' + secs + ' s');
   toast('Rendered ' + cfg.total + ' frames → ' + name);
@@ -9361,6 +9463,14 @@ async function exportRecorder(cfg) {
   if (exportCancel) return null;
   const ext = mime.startsWith('video/mp4') ? 'mp4' : 'webm';
   return { blob: new Blob(chunks, { type: mime }), ext };
+}
+
+async function exportStill(cfg) {
+  evaluateFrame(cfg.f0);
+  renderExportFrame(cfg, cfg.f0);
+  const blob = await new Promise(r => expCanvas.toBlob(r, 'image/png'));
+  if (!blob) throw new Error('PNG encode failed');
+  return { blob, ext: 'png' };
 }
 
 /* --- universal: PNG stills in a stored zip. Always frame-exact. --- */

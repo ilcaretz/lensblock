@@ -33,7 +33,8 @@ Groups:
   car      dimensions match the params, sits on the floor, 6 parts
   ui       duplicate, snapshot/restore, the real Inspector rebuild paths for
            Height and Length, v2 -> v4 migration, graph editor with a full rig,
-           quality tiers, stand-in, autosave -> reload -> recover, export
+           quality tiers, stand-in, autosave -> reload -> recover, export,
+           single-frame depth export
   layout   7 viewport profiles from 1920 down to 360: viewport usable, no
            sideways scroll, pinned controls never clip, it draws, drawers,
            the ... menu.  Writes shot-check-<profile>.png.

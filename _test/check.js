@@ -989,6 +989,40 @@ async function run(browserKey, only) {
     ok('export ran without throwing', bad.exceptions.length === 0, bad.exceptions);
     ok('viewport recovers after an export', exDone.snap.avg > 4, exDone);
     ok('pixel ratio is restored after an export', exDone.dpr >= 1, exDone.dpr);
+
+    // a single-frame depth pass, decoded: empty space is black, the scene is not
+    await c.ev(`
+      const click = HTMLAnchorElement.prototype.click;
+      HTMLAnchorElement.prototype.click = function () {
+        HTMLAnchorElement.prototype.click = click;
+        window.__still = { name: this.download };
+        fetch(this.href).then(r => r.blob()).then(createImageBitmap).then(img => {
+          const cv = document.createElement('canvas');
+          cv.width = img.width; cv.height = img.height;
+          const g = cv.getContext('2d'); g.drawImage(img, 0, 0);
+          const px = g.getImageData(0, 0, cv.width, cv.height).data;
+          let max = 0, grey = true;
+          for (let i = 0; i < px.length; i += 4) {
+            max = Math.max(max, px[i]);
+            if (px[i] !== px[i + 1] || px[i] !== px[i + 2]) grey = false;
+          }
+          Object.assign(window.__still, { sky: px[0], max, grey });
+        });
+      };
+      document.querySelector('#btnExport').click();
+      for (const v of ['depth', 'still']) {
+        const s = [...document.querySelectorAll('#exportBody select')].find(s => [...s.options].some(o => o.value === v));
+        s.value = v; s.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+      document.querySelector('#expGo').click();
+      return 1;`);
+    await sleep(3000);
+    const still = await c.ev(`
+      document.querySelector('#expCancel').click();
+      return { ...window.__still, override: LB.scene.overrideMaterial, snap: LB.snap(8) };`);
+    ok('current frame exports as one PNG', /_depth_.*_f1\.png$/.test(still.name), still);
+    ok('depth pass is greyscale, black where empty', still.grey && still.sky === 0 && still.max > 200, still);
+    ok('viewport recovers after a depth export', still.override === null && still.snap.avg > 4, still);
   }
 
   /* ------------------------------------------------------------ layout ---- */

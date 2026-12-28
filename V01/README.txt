@@ -111,6 +111,20 @@ posing still work normally.  The lock and the chosen view are saved with the
 scene, and neither counts as an unsaved change.
 
 
+EXPORT
+------
+Render opens the export dialog.
+
+  Render   Image is the shaded scene.  Depth is a greyscale depth pass: near is
+           white, empty space is black, and the slate is never burned in.
+  Format   MP4, a PNG sequence in a .zip, or a PNG of the current frame only.
+
+The depth greys run from the nearest thing in shot to the farthest object over
+the whole export, so a video does not flicker.  Floors - flat, level planes -
+are drawn but do not count towards the far end, because they run to the horizon
+and would leave few greys for everything else.  The log line prints the range.
+
+
 TOUCH
 -----
   1 finger drag     tumble
